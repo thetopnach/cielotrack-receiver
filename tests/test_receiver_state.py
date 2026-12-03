@@ -42,7 +42,8 @@ def isolate():
                   rt.pending_alert_protocols, rt.sent_alert_tracker,
                   # getattr so this file still runs against a build without it, and the
                   # assertion reports the bug rather than dying on an AttributeError.
-                  getattr(rt, "key_to_position_at", {})):
+                  getattr(rt, "key_to_position_at", {}),
+                  getattr(rt, "key_to_positions", {})):
         store.clear()
 
     written = []

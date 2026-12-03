@@ -573,8 +573,33 @@ def _csv_value(value):
     return "N/A" if value is None else value
 
 
+def _number_or_none(value):
+    """Coerce a decoded numeric field to a float, or None if absent/unparseable.
+
+    A position point travels to the server as numbers or JSON null, never the "N/A"
+    sentinel the local CSV uses: the server rejects a string in a numeric slot and
+    would drop the whole detection (the same N/A-sentinel loss that bit the summary
+    fields). Mirrors _csv_value's other half — null on the wire, "N/A" on the page."""
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _present(value):
+    """A string field for a position point, or None when absent.
+
+    Drops the "N/A" sentinel so a missing height-reference travels as null rather than
+    the literal string, which the server would otherwise store and serve verbatim."""
+    if value is None or value == "N/A":
+        return None
+    return value
+
+
 def enqueue_detection(icao_hex, protocol, telemetry, detected_at, identity_source="decoded",
-                      message_count=0, rssi_dbm=None):
+                      message_count=0, rssi_dbm=None, positions=None):
     payload = {
         "detected_at": detected_at,
         "mac": icao_hex,
@@ -596,6 +621,15 @@ def enqueue_detection(icao_hex, protocol, telemetry, detected_at, identity_sourc
         "operator_location_type": telemetry.get("operator_location_type", "N/A"),
         "rssi_dbm": rssi_dbm,
     }
+    # The flight's individual positions, when this receiver recorded a path for it.
+    # Omitted entirely for a contact with none, so an unchanged summary-only upload is
+    # byte-for-byte what it was before — the server treats a detection without this
+    # field exactly as it always has. Attached as the whole buffer every time rather
+    # than a delta, so the server's INSERT OR REPLACE on (flight, observed_at, receiver)
+    # reassembles a continuous pass idempotently across the several detections one pass
+    # produces (one per cooldown window), losing nothing in the gaps.
+    if positions:
+        payload["positions"] = positions
     # The one write that must never fail silently: this is the only copy of a
     # detection that has not reached the server yet. It used to be uncaught, so a lock
     # contention here raised inside a timer thread, where nothing was watching, and the
@@ -1067,6 +1101,7 @@ pipeline_counters = {
     "frames_seen": {},          # protocol -> frames handed to a decoder
     "messages_decoded": {},     # protocol -> Remote ID messages successfully decoded
     "contacts_recorded": 0,     # consolidated detections written
+    "positions_uploaded": 0,    # individual path points attached to those detections
     "enqueue_failures": 0,      # detections that could not be queued for upload
     "status_write_failures": 0, # heartbeats whose local status file could not be written
     "last_frame_at": {},        # protocol -> ISO time a frame last arrived
@@ -1152,6 +1187,26 @@ key_to_last_seen = {}
 # stamp past the coordinate it is meant to describe.
 key_to_position_at = {}
 
+# The individual positions this receiver has heard for each live contact, so our own
+# flights carry a real path rather than a single end-of-pass point. Each detection we
+# upload takes this buffer with it (see enqueue_detection); the server stores the points
+# under the flight the detection joins, exactly like a feed-sourced track.
+#
+# Three bounds keep it honest. POSITION_BUFFER_SECONDS mirrors the server's
+# FLIGHT_GAP_SECONDS (300s): points older than that belong to an earlier flight the
+# server would split off, so they are pruned rather than smeared onto this one.
+# LOCAL_PATH_MIN_INTERVAL thins the stream to about a point a second — a BLE advertiser
+# re-sends its Location several times a second and a path does not need every copy.
+# MAX_UPLOAD_POSITIONS caps the buffer so a long loiter can't grow it without limit; it
+# matches the server's own per-detection MAX_POSITIONS so nothing we send is refused for
+# length. The buffer is reclaimed on the expired-contact sweep in log_and_alert and
+# migrated whole on a MAC->UAS-ID re-key, never cleared mid-cooldown — that is what
+# carries a pass's earlier points into the next detection so the whole path survives.
+key_to_positions = {}
+POSITION_BUFFER_SECONDS = 300.0
+LOCAL_PATH_MIN_INTERVAL = 1.0
+MAX_UPLOAD_POSITIONS = 1000
+
 def resolve_state_key(transport_mac):
     return transport_mac_to_key.get(transport_mac, transport_mac)
 
@@ -1196,6 +1251,17 @@ def _merge_state_locked(transport_mac, decoded):
         if moved is not None:
             prior = key_to_position_at.get(uas_id)
             key_to_position_at[uas_id] = moved if prior is None else max(prior, moved)
+        # The path heard before the UAS ID was known moves with the contact. These
+        # points predate anything under the ID key (we only had the MAC until now), so
+        # fold them in and sort by capture time rather than assume an order — a drone on
+        # both transports could have points under either key. Cap after, as everywhere.
+        moved_points = key_to_positions.pop(key, None)
+        if moved_points:
+            target_points = key_to_positions.setdefault(uas_id, [])
+            target_points.extend(moved_points)
+            target_points.sort(key=lambda p: p["_t"])
+            if len(target_points) > MAX_UPLOAD_POSITIONS:
+                del target_points[:-MAX_UPLOAD_POSITIONS]
         carried = key_to_rssi.pop(key, None)
         if carried is not None:
             existing = key_to_rssi.get(uas_id)
@@ -1258,6 +1324,49 @@ def finalize_pending_alert(key):
                   message_count=key_to_msg_count.get(key, 0),
                   rssi_dbm=key_to_rssi.get(key))
 
+
+def _record_position_locked(key, decoded, received_at, protocol, rssi_dbm):
+    """Append this frame's fix to the contact's path buffer. The caller holds
+    contact_lock and has already checked that a position decoded this frame.
+
+    The coordinate is re-coerced here rather than trusted: a non-numeric lat/lon is
+    dropped so it can never reach a numeric column on the wire. Thinned to about one
+    point a second, then age-bounded and capped — see key_to_positions. The point's
+    shape matches the server's position contract exactly, with an internal "_t" (the
+    capture epoch) that ages and orders the buffer and is stripped before upload."""
+    lat = _number_or_none(decoded.get("lat"))
+    lon = _number_or_none(decoded.get("lon"))
+    if lat is None or lon is None:
+        return
+    buffer = key_to_positions.setdefault(key, [])
+    if buffer and received_at - buffer[-1]["_t"] < LOCAL_PATH_MIN_INTERVAL:
+        return
+    observed_at = (datetime.fromtimestamp(received_at, timezone.utc)
+                   .strftime('%Y-%m-%dT%H:%M:%S.%f')[:-3] + 'Z')
+    buffer.append({
+        "observed_at": observed_at,
+        "lat": lat,
+        "lon": lon,
+        "altitude_m": _number_or_none(decoded.get("altitude_m")),
+        "height_m": _number_or_none(decoded.get("height_m")),
+        "height_ref": _present(decoded.get("height_ref")),
+        "speed_mps": _number_or_none(decoded.get("speed_mps")),
+        "vertical_speed_mps": _number_or_none(decoded.get("vspeed_mps")),
+        "heading_deg": _number_or_none(decoded.get("direction_deg")),
+        "rssi_dbm": rssi_dbm,
+        "message_type": protocol,
+        "_t": received_at,
+    })
+    cutoff = received_at - POSITION_BUFFER_SECONDS
+    drop = 0
+    while drop < len(buffer) and buffer[drop]["_t"] < cutoff:
+        drop += 1
+    if drop:
+        del buffer[:drop]
+    if len(buffer) > MAX_UPLOAD_POSITIONS:
+        del buffer[:-MAX_UPLOAD_POSITIONS]
+
+
 def register_detection(transport_mac, decoded, protocol, message_count=1, rssi_dbm=None):
     """Shared entry point for every transport: merge what decoded, then schedule a
     single grace-period alert so more message types can roll in first.
@@ -1284,6 +1393,7 @@ def register_detection(transport_mac, decoded, protocol, message_count=1, rssi_d
         key_to_last_seen[key] = received_at
         if decoded.get("lat") is not None:
             key_to_position_at[key] = received_at
+            _record_position_locked(key, decoded, received_at, protocol, rssi_dbm)
         key_to_msg_count[key] = key_to_msg_count.get(key, 0) + message_count
         if rssi_dbm is not None:
             previous = key_to_rssi.get(key)
@@ -1524,6 +1634,13 @@ def log_and_alert(icao_hex, protocol, telemetry=None, dedup_key=None, identity_s
     global last_audio_time
     telemetry = telemetry or {}
     dedup_key = dedup_key or icao_hex
+    # Snapshot the path buffer for this contact before anything below can prune it, and
+    # strip the internal "_t" that only served to age and order the buffer. Taken even
+    # on a run that turns out to be mid-cooldown (it returns below without uploading) —
+    # the copy is cheap and keeps this read next to the key it belongs to.
+    with contact_lock:
+        positions = [{k: v for k, v in point.items() if k != "_t"}
+                     for point in key_to_positions.get(dedup_key, ())]
     # UTC ISO format matches the DroneSight cloud timestamps so the dashboard can
     # convert both consistently to the viewer's local time.
     # When the position this row carries was decoded — not when the contact began.
@@ -1566,6 +1683,7 @@ def log_and_alert(icao_hex, protocol, telemetry=None, dedup_key=None, identity_s
         key_to_first_seen.pop(tracked_key, None)
         key_to_last_seen.pop(tracked_key, None)
         key_to_position_at.pop(tracked_key, None)
+        key_to_positions.pop(tracked_key, None)
         for mac in key_to_macs.pop(tracked_key, set()):
             transport_mac_to_key.pop(mac, None)
 
@@ -1596,7 +1714,10 @@ def log_and_alert(icao_hex, protocol, telemetry=None, dedup_key=None, identity_s
     # Queued locally regardless of central server reachability/claim status — the
     # background sync thread drains this whenever it can, see central_sync_loop().
     enqueue_detection(icao_hex, protocol, telemetry, timestamp, identity_source, message_count,
-                      rssi_dbm)
+                      rssi_dbm, positions=positions)
+    if positions:
+        with contact_lock:
+            pipeline_counters["positions_uploaded"] += len(positions)
 
     inferred_note = " [identity inferred from earlier sighting]" if identity_source != "decoded" else ""
     signal_note = "" if rssi_dbm is None else f" [{rssi_dbm} dBm]"

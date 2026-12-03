@@ -51,6 +51,46 @@ jobs:
         if: always()
         run: python3 tests/test_receiver_state.py write_failures_are_reported_then_clear
 
+  first-party-tracks:
+    name: first-party position tracks
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      # One step per test, same reasoning as the state-machine job above: a step name
+      # is a bug report without needing the run log.
+      - name: a captured point passes the server contract
+        if: always()
+        run: python3 tests/test_receiver_tracks.py point_shape_passes_the_server_contract
+      - name: a junk coordinate records no point
+        if: always()
+        run: python3 tests/test_receiver_tracks.py a_non_numeric_coordinate_is_dropped
+      - name: the stream is thinned
+        if: always()
+        run: python3 tests/test_receiver_tracks.py stream_is_thinned_to_about_one_per_second
+      - name: old points are pruned to one flight
+        if: always()
+        run: python3 tests/test_receiver_tracks.py old_points_are_pruned_to_one_flight
+      - name: the buffer is capped
+        if: always()
+        run: python3 tests/test_receiver_tracks.py buffer_is_capped
+      - name: a re-key migrates the buffer
+        if: always()
+        run: python3 tests/test_receiver_tracks.py rekey_migrates_the_buffer
+      - name: positions ride the detection
+        if: always()
+        run: python3 tests/test_receiver_tracks.py positions_ride_the_detection
+      - name: a fixless contact uploads no positions
+        if: always()
+        run: python3 tests/test_receiver_tracks.py no_fix_frames_upload_no_positions
+      - name: points accumulate across the cooldown
+        if: always()
+        run: python3 tests/test_receiver_tracks.py points_accumulate_across_the_cooldown
+
   claim:
     name: claim request
     runs-on: ubuntu-latest
