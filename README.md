@@ -312,7 +312,15 @@ Bluetooth 4 cannot see. The tracker logs which mode it got:
 📡 BLE: extended scanning active (1M + Coded PHY / Long Range)
 ```
 
-If it says legacy instead, the adapter or driver doesn't support what's needed.
+If it says legacy instead, either the adapter/driver can't do extended scanning, or —
+more often, and the easier case — the Bluetooth radio is `rfkill` soft-blocked. On a Pi
+`bluetoothd` normally clears that block at boot, but this receiver masks `bluetoothd`
+(it fights the tracker for the controller), so nothing lifts it and the controller comes
+up legacy-only. `provision.sh` now handles this for you: it installs a boot-time oneshot
+(`cielotrack-rfkill-unblock.service`) that clears the block before the receiver starts,
+and clears it once during provisioning. If you still see legacy after re-running it,
+check the block directly — `rfkill list bluetooth` (expect `Soft blocked: no`) — and
+confirm the adapter really supports extended scanning; see the dongle notes above.
 
 **Don't rotate Wi-Fi channels — but know why.** A rotating scan is away from any given
 channel most of the time, so it misses beacons on the one that matters. Parking on 6 is

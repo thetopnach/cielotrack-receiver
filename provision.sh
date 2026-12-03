@@ -262,6 +262,43 @@ if systemctl list-unit-files bluetooth.service >/dev/null 2>&1; then
     fi
 fi
 
+# 4b. Clearing the Bluetooth rfkill soft-block, and keeping it clear. bluetoothd is what
+#     normally lifts that block at boot — but we just masked it (step 4), so on our units
+#     nothing does, and the controller comes up soft-blocked. A blocked controller falls
+#     back to legacy scanning, extended scanning is refused, and BLE Remote ID (which is
+#     extended advertising) is simply never heard: the receiver reports ble.mode=legacy
+#     and problems=[ble_legacy_scanning] while heartbeating normally, so it looks alive
+#     but is deaf. A oneshot clears the block before the receiver starts, every boot, so
+#     a reboot that re-blocks heals itself rather than needing a hands-on visit.
+if command -v rfkill >/dev/null 2>&1; then
+    RFKILL_BIN="$(command -v rfkill)"
+    cat > /etc/systemd/system/cielotrack-rfkill-unblock.service <<EOF
+[Unit]
+Description=Clear the Bluetooth rfkill soft-block before Remote ID capture
+# Must run before the receiver opens the controller, and after systemd-rfkill has
+# restored its saved state — so we override a block that state might reinstate.
+Before=cielotrack-receiver.service
+After=systemd-rfkill.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$RFKILL_BIN unblock bluetooth
+
+[Install]
+WantedBy=multi-user.target
+EOF
+    echo "  wrote /etc/systemd/system/cielotrack-rfkill-unblock.service"
+    systemctl daemon-reload
+    systemctl enable cielotrack-rfkill-unblock.service >/dev/null 2>&1 || true
+    # Clear it now as well, so this provisioning run heals without waiting for a reboot.
+    rfkill unblock bluetooth || true
+    echo "  cleared the Bluetooth rfkill soft-block (now, and on every boot)"
+else
+    echo "  WARNING: rfkill not found, so a Bluetooth soft-block cannot be cleared here."
+    echo "    If BLE reports legacy scanning, install it (sudo apt install rfkill) and re-run."
+fi
+
 # 5. Nightly updates. Pinning the signing key here, at the moment a person has chosen
 #    to install this, is what makes the automatic part defensible: from now on the
 #    updater trusts this copy and not whatever key the repository happens to contain.
