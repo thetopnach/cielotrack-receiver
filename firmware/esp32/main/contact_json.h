@@ -35,4 +35,21 @@ int contact_append_string(char *out, size_t size, int used, const char *key,
  * genuinely differs between the master's uplink and the sensor's relay. */
 int contact_append_fields(char *out, size_t size, int used, const uplink_contact_t *c);
 
+/* Appends `,"positions":[{...}]` — this contact's single decoded fix as one path point,
+ * in the server's track-point shape (observed_at, lat, lon, altitude_m, height_m,
+ * height_ref, speed_mps, vertical_speed_mps, heading_deg, rssi_dbm, message_type). Emits
+ * nothing when the contact has no coordinate (a Basic ID frame), because a point with no
+ * position cannot be plotted.
+ *
+ * One point per detection, not a buffered path: the receiver uploads a detection per
+ * Location frame and the server stitches consecutive frames of one aircraft into a single
+ * flight, so each frame contributing its own point reconstructs the whole track — the
+ * same track_points the feed writes, so /v1/partner/flights and the dashboard render ours
+ * exactly as the feed's. `observed_at` is passed in because only the uplink knows the
+ * send-time-corrected stamp (see contact_time.h), and `message_type` because only it knows
+ * the transport; both differ between the master's uplink and the sensor's relay, like the
+ * detection framing around contact_append_fields. */
+int contact_append_positions(char *out, size_t size, int used, const char *observed_at,
+                             const char *message_type, const uplink_contact_t *c);
+
 #endif /* CONTACT_JSON_H */

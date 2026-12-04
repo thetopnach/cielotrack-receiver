@@ -33,8 +33,13 @@
 
 static const char *TAG = "uplink";
 
-/* Sized for a full drain of either role's queue at roughly 200 bytes a contact. */
-#define UPLINK_BATCH_BODY_BYTES 8192
+/* Sized for a full drain of either role's queue. A contact now carries its own position
+ * as a one-point track (see contact_append_positions), which took it from ~272 bytes to
+ * roughly 470, so a 24-contact batch needs ~11 kB. Doubled to 16 kB to hold one whole
+ * batch: a body that packs short drops the remainder rather than retrying it
+ * (uplink_report_batch counts it failed), so under-sizing this is lost catches, not just
+ * extra requests. Costs twice what it looks like — peer_batch uses the same constant. */
+#define UPLINK_BATCH_BODY_BYTES 16384
 
 /* Credentials come from the claim unless they were compiled in. Defining the key opts
  * out of claiming entirely, the same way defining the SSID opts out of provisioning:
@@ -369,8 +374,14 @@ static int append_contact(char *out, size_t size, int used, const char *stamp,
     used = contact_append_fields(out, size, used, c);
     used += snprintf(out + used, size > (size_t)used ? size - used : 0,
                      ",\"rssi_dbm\":%d,\"message_count\":%d,"
-                     "\"identity_source\":\"%s\"}", c->rssi_dbm, c->message_count,
+                     "\"identity_source\":\"%s\"", c->rssi_dbm, c->message_count,
                      c->inferred ? "inferred-from-mac" : "decoded");
+    /* The pass's own positions, attached to the detection so the server stores them as
+     * this flight's track — our receivers' flights then carry a path like the feed's.
+     * The point shares this detection's stamp, because it is this frame's fix. Emits
+     * nothing for a positionless contact, so the closing brace follows either way. */
+    used = contact_append_positions(out, size, used, stamp, CIELOTRACK_PROTOCOL, c);
+    used += snprintf(out + used, size > (size_t)used ? size - used : 0, "}");
     return used;
 }
 
@@ -442,8 +453,10 @@ void uplink_report(const char *mac, const char *uas_id, const char *ua_type,
      * broadcast height and carries neither; the fields are simply omitted, which is
      * correct for a caller that never had them. */
     uplink_contact_t c = { .lat = lat, .lon = lon, .altitude_m = altitude_m,
-                           .height_m = NAN, .speed_mps = speed_mps, .rssi_dbm = rssi_dbm,
-                           .message_count = message_count, .inferred = inferred };
+                           .height_m = NAN, .speed_mps = speed_mps,
+                           .vertical_speed_mps = NAN, .heading_deg = NAN,
+                           .rssi_dbm = rssi_dbm, .message_count = message_count,
+                           .inferred = inferred };
     snprintf(c.mac, sizeof c.mac, "%s", mac ? mac : "");
     snprintf(c.uas_id, sizeof c.uas_id, "%s", uas_id ? uas_id : "");
     snprintf(c.ua_type, sizeof c.ua_type, "%s", ua_type ? ua_type : "");
