@@ -54,6 +54,12 @@ typedef struct {
     char altitude_ref[12];
     double height_m;
     char height_ref[12];
+    /* The rest of what a track point carries, NAN when this frame did not decode it. A
+     * Location message broadcasts a climb rate and a track direction alongside the
+     * position; they ride into the per-position path the receiver attaches to its
+     * detection, where heading is what draws the direction chevrons on the map. */
+    double vertical_speed_mps;
+    double heading_deg;
     int rssi_dbm;
     int message_count;
     bool inferred;
