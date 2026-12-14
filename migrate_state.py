@@ -132,6 +132,34 @@ def own(path, uid, gid):
         pass
 
 
+def hand_over(state_dir, uid, gid):
+    """Give everything in the state directory to the service user, SQLite's side files
+    included. Returns the names whose owner changed.
+
+    Copying a file and chowning it is not enough for a database. Opening the copy to
+    verify it — or opening it for any reason as root — makes SQLite create `outbox.db-shm`
+    and `outbox.db-wal` beside it, owned by root. The receiver can read its queue but
+    not write to it, every detection fails to queue, and nothing else goes red: capture,
+    decoding and the heartbeat all keep working. That is how one receiver uploaded
+    nothing from 2026-10-13 to 2026-12-14. So ownership is settled for the whole
+    directory at the end, not file by file as each one is copied — and on every run,
+    including one where nothing needed moving, so running this again repairs an install
+    an earlier version left that way."""
+    if uid is None or not os.path.isdir(state_dir):
+        return []
+    changed = []
+    for root, dirs, names in os.walk(state_dir):
+        for name in [*dirs, *names]:
+            path = os.path.join(root, name)
+            try:
+                if os.lstat(path).st_uid != uid:
+                    own(path, uid, gid)
+                    changed.append(os.path.relpath(path, state_dir))
+            except OSError:
+                pass
+    return sorted(changed)
+
+
 def resolve_user(name):
     try:
         entry = pwd.getpwnam(name)
@@ -211,6 +239,10 @@ def migrate(install_dir, state_dir, user=None, apply=False, files=STATE_FILES):
         os.replace(source, os.path.join(aside, name))
         steps.append((name, "moved", detail))
 
+    if apply:
+        changed = hand_over(state_dir, uid, gid)
+        if changed:
+            steps.append(("ownership", "fixed", f"handed to {user}: {', '.join(changed)}"))
     return ok, steps
 
 

@@ -22,6 +22,9 @@ os.environ.setdefault("CENTRAL_SERVER_URL", "http://127.0.0.1:9")
 
 import radio_tracker as rt
 
+# The real outbox writer, kept before isolate() stubs it out for the state-machine tests.
+_real_enqueue_detection = rt.enqueue_detection
+
 
 def isolate():
     """Point every side effect somewhere harmless and clear all shared state.
@@ -212,6 +215,11 @@ def test_write_failures_are_reported_then_clear():
     rt.radio_state["ble_mode"] = "extended"
     original_wifi = rt.WIFI_INTERFACE
     rt.WIFI_INTERFACE = None
+    # The probe opens the real queue; on a provisioned Pi that is the service's own file.
+    original_outbox = rt.OUTBOX_DB
+    rt.OUTBOX_DB = os.path.join(tempfile.mkdtemp(), "outbox.db")
+    rt.init_outbox_db()
+    rt.queue_health["failing_since"] = None
 
     def problems():
         return rt.collect_radio_status()["problems"]
@@ -249,6 +257,78 @@ def test_write_failures_are_reported_then_clear():
     finally:
         rt.configured_position = original_position
         rt.WIFI_INTERFACE = original_wifi
+        rt.OUTBOX_DB = original_outbox
+
+
+def test_a_failing_queue_stays_reported_until_a_write_succeeds():
+    """The queue fault is held from the first failed insert to the next good one.
+
+    It used to show only in the heartbeat right after a new failure. A receiver whose
+    queue was unwritable from 2026-10-13 to 12-14 therefore raised it for one minute per
+    drone and read healthy the rest of the time, and nobody saw it for two months. The
+    probe covers the quiet sky: a queue this process cannot write is reported before any
+    detection has had to fail.
+    """
+    print("\ntest_a_failing_queue_stays_reported_until_a_write_succeeds")
+    original = (rt.configured_position, rt.WIFI_INTERFACE, rt.OUTBOX_DB)
+    rt.configured_position = lambda: None
+    rt.radio_state["ble_stream"] = None
+    rt.radio_state["ble_mode"] = "extended"
+    rt.WIFI_INTERFACE = None
+    state = tempfile.mkdtemp()
+    rt.OUTBOX_DB = os.path.join(state, "outbox.db")
+    rt.init_outbox_db()
+    rt.pipeline_counters["enqueue_failures"] = 0
+    rt.reported_failures.update(enqueue_failures=0, status_write_failures=0)
+    rt.queue_health["failing_since"] = None
+
+    def status():
+        return rt.collect_radio_status()
+
+    try:
+        ok = check("a writable queue is not a fault",
+                   not {"detections_not_queued", "outbox_unwritable"} & set(status()["problems"]))
+
+        # A failed insert, as the readonly-database error makes one.
+        rt.pipeline_counters["enqueue_failures"] += 1
+        rt.queue_health["failing_since"] = "2026-10-13T15:54:07.690Z"
+        status()
+        held = status()
+        ok &= check("the fault is still reported a heartbeat later, with nothing new failing",
+                    "detections_not_queued" in held["problems"], str(held["problems"]))
+        ok &= check("and says since when", held.get("queue_failing_since") == "2026-10-13T15:54:07.690Z",
+                    str(held.get("queue_failing_since")))
+
+        _real_enqueue_detection("CC:F9:57:9E:73:38", "BLE", {"uas_id": "178650106L"},
+                                "2026-12-14T21:45:00.000Z")
+        cleared = status()
+        ok &= check("one good insert clears it", "detections_not_queued" not in cleared["problems"],
+                    str(cleared["problems"]))
+
+        # The two-month outage: SQLite's shared-memory file left behind owned by root.
+        # Unwritable to us is the same thing from this process's point of view.
+        shm = rt.OUTBOX_DB + "-shm"
+        open(shm, "a").close()
+        os.chmod(shm, 0o444)
+        try:
+            quiet_sky = status()
+            if os.geteuid() == 0:
+                ok &= check("(running as root: every file is writable, probe skipped)", True)
+            else:
+                ok &= check("an unwritable side file is reported before any detection fails",
+                            "outbox_unwritable" in quiet_sky["problems"], str(quiet_sky["problems"]))
+                ok &= check("naming the file", "outbox.db-shm" in (quiet_sky.get("queue_error") or ""),
+                            str(quiet_sky.get("queue_error")))
+        finally:
+            if os.path.exists(shm):
+                os.chmod(shm, 0o644)
+                os.remove(shm)
+        ok &= check("and it clears once the file is writable again",
+                    "outbox_unwritable" not in status()["problems"])
+        return ok
+    finally:
+        rt.configured_position, rt.WIFI_INTERFACE, rt.OUTBOX_DB = original
+        rt.queue_health["failing_since"] = None
 
 
 def test_rejected_releases_are_reported():
@@ -421,6 +501,7 @@ TESTS = [
     test_both_transports_are_credited,
     test_concurrent_transports_do_not_corrupt_state,
     test_write_failures_are_reported_then_clear,
+    test_a_failing_queue_stays_reported_until_a_write_succeeds,
     test_rejected_releases_are_reported,
     test_frames_are_counted_whether_or_not_they_decode,
     test_the_status_file_still_publishes_iso_timestamps,

@@ -449,6 +449,51 @@ def test_a_copy_that_does_not_verify_leaves_the_original():
         return ok
 
 
+def test_the_migration_hands_over_sqlites_side_files():
+    """Opening the copied queue — to verify it, or for any reason as root — makes SQLite
+    create outbox.db-shm and -wal beside it, owned by root. The old script chowned only
+    the files it copied, so the receiver could read its queue but never write it, and one
+    receiver uploaded nothing for two months. Every file in the state directory goes to
+    the service user, and running the script again repairs an install left that way."""
+    print("\nthe migration hands SQLite's side files to the service user")
+    chowned = []
+    real_chown, real_resolve = migrate_state.os.chown, migrate_state.resolve_user
+    me = os.getuid()
+    service_uid = me + 1                      # anyone but us, so every file "needs" it
+    migrate_state.os.chown = lambda path, uid, gid: chowned.append((os.path.basename(path), uid))
+    migrate_state.resolve_user = lambda name: (service_uid, service_uid)
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            install, state = os.path.join(tmp, "opt"), os.path.join(tmp, "var")
+            seed_install(install, device_id="dev-shm", queued=2).close()
+            ok, steps = migrate_state.migrate(install, state, user="cielotrack", apply=True)
+            names = {name for name, _ in chowned}
+            ok = check("the migration succeeds", ok, str(steps))
+            ok &= check("the queue goes to the service user", "outbox.db" in names, str(sorted(names)))
+            sidecars = [n for n in os.listdir(state) if n.startswith("outbox.db-")]
+            ok &= check("and so does every side file SQLite left beside it",
+                        all(n in names for n in sidecars), f"left: {sidecars}, handed: {sorted(names)}")
+
+            # The Buttercup state: migrated by the old script, side files root's.
+            chowned.clear()
+            for side in ("outbox.db-shm", "outbox.db-wal"):
+                open(os.path.join(state, side), "a").close()
+            ok2, steps = migrate_state.migrate(install, state, user="cielotrack", apply=True)
+            verdicts = {name: verdict for name, verdict, _ in steps}
+            names = {name for name, _ in chowned}
+            ok &= check("a second run with nothing to move still repairs ownership",
+                        ok2 and verdicts.get("ownership") == "fixed"
+                        and {"outbox.db-shm", "outbox.db-wal"} <= names, f"{verdicts} {sorted(names)}")
+            ok &= check("to the service user", all(uid == service_uid for _, uid in chowned))
+
+            ok3, steps = migrate_state.migrate(install, state, user=None, apply=True)
+            ok &= check("with no service user named, nothing is chowned",
+                        ok3 and "ownership" not in {n for n, _, _ in steps})
+        return ok
+    finally:
+        migrate_state.os.chown, migrate_state.resolve_user = real_chown, real_resolve
+
+
 TESTS = [
     test_the_capability_decides_whether_sudo_is_used,
     test_the_usb_adapter_wins_over_the_boards_own_radio,
@@ -459,6 +504,7 @@ TESTS = [
     test_the_migration_carries_everything_across,
     test_the_migration_is_safe_to_run_twice,
     test_a_copy_that_does_not_verify_leaves_the_original,
+    test_the_migration_hands_over_sqlites_side_files,
 ]
 
 
