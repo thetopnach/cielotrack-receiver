@@ -243,10 +243,12 @@ jobs:
       - name: Check the scripts that run as root
         run: |
           set -e
-          for script in update.sh provision.sh tests/test_update.sh; do
+          for script in update.sh provision.sh bluetooth-unblock.sh tests/test_update.sh tests/test_bluetooth_unblock.sh; do
             echo "== $script"
             bash -n "$script"
             # Warnings only. These scripts run as root on other people's machines, so
             # the bar is "no probable bugs", not "no style opinions".
             shellcheck -S warning "$script"
           done
+      - name: Bluetooth unblock, with and without the rfkill command
+        run: sh tests/test_bluetooth_unblock.sh

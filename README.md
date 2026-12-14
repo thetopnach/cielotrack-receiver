@@ -318,9 +318,13 @@ more often, and the easier case — the Bluetooth radio is `rfkill` soft-blocked
 (it fights the tracker for the controller), so nothing lifts it and the controller comes
 up legacy-only. `provision.sh` now handles this for you: it installs a boot-time oneshot
 (`cielotrack-rfkill-unblock.service`) that clears the block before the receiver starts,
-and clears it once during provisioning. If you still see legacy after re-running it,
-check the block directly — `rfkill list bluetooth` (expect `Soft blocked: no`) — and
-confirm the adapter really supports extended scanning; see the dongle notes above.
+and clears it once during provisioning. It works whether or not the `rfkill` command
+is installed (stock Raspberry Pi OS does not always have it) by falling back to the
+kernel's own interface. If you still see legacy after re-running it, check the block
+directly — `rfkill list bluetooth` (expect `Soft blocked: no`), or without the command,
+`grep . /sys/class/rfkill/rfkill*/type /sys/class/rfkill/rfkill*/soft` (the bluetooth
+entry should read `soft` 0) — and confirm the adapter really supports extended scanning;
+see the dongle notes above.
 
 **Don't rotate Wi-Fi channels — but know why.** A rotating scan is away from any given
 channel most of the time, so it misses beacons on the one that matters. Parking on 6 is

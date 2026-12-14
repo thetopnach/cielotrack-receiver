@@ -270,9 +270,15 @@ fi
 #     and problems=[ble_legacy_scanning] while heartbeating normally, so it looks alive
 #     but is deaf. A oneshot clears the block before the receiver starts, every boot, so
 #     a reboot that re-blocks heals itself rather than needing a hands-on visit.
-if command -v rfkill >/dev/null 2>&1; then
-    RFKILL_BIN="$(command -v rfkill)"
-    cat > /etc/systemd/system/cielotrack-rfkill-unblock.service <<EOF
+#
+#     The unblock is bluetooth-unblock.sh, which uses `rfkill` when it is installed and the
+#     kernel's /sys/class/rfkill interface when it is not. The first version of this step
+#     needed the command and only warned without it, and stock Raspberry Pi OS does not
+#     always ship it: the canary had none, so its controller stayed blocked through every
+#     reboot. The kernel interface is always there.
+UNBLOCK="$INSTALL_DIR/bluetooth-unblock.sh"
+chmod 0755 "$UNBLOCK"
+cat > /etc/systemd/system/cielotrack-rfkill-unblock.service <<EOF
 [Unit]
 Description=Clear the Bluetooth rfkill soft-block before Remote ID capture
 # Must run before the receiver opens the controller, and after systemd-rfkill has
@@ -283,20 +289,20 @@ After=systemd-rfkill.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=$RFKILL_BIN unblock bluetooth
+ExecStart=$UNBLOCK
 
 [Install]
 WantedBy=multi-user.target
 EOF
-    echo "  wrote /etc/systemd/system/cielotrack-rfkill-unblock.service"
-    systemctl daemon-reload
-    systemctl enable cielotrack-rfkill-unblock.service >/dev/null 2>&1 || true
-    # Clear it now as well, so this provisioning run heals without waiting for a reboot.
-    rfkill unblock bluetooth || true
-    echo "  cleared the Bluetooth rfkill soft-block (now, and on every boot)"
+echo "  wrote /etc/systemd/system/cielotrack-rfkill-unblock.service"
+systemctl daemon-reload
+systemctl enable cielotrack-rfkill-unblock.service >/dev/null 2>&1 || true
+# Clear it now as well, so this provisioning run heals without waiting for a reboot.
+if "$UNBLOCK" | sed 's/^/    /'; then
+    echo "  Bluetooth rfkill soft-block clear (now, and on every boot)"
 else
-    echo "  WARNING: rfkill not found, so a Bluetooth soft-block cannot be cleared here."
-    echo "    If BLE reports legacy scanning, install it (sudo apt install rfkill) and re-run."
+    echo "  WARNING: the Bluetooth soft-block could not be cleared; BLE will scan in legacy"
+    echo "    mode. Check: grep . /sys/class/rfkill/rfkill*/type /sys/class/rfkill/rfkill*/soft"
 fi
 
 # 5. Nightly updates. Pinning the signing key here, at the moment a person has chosen
