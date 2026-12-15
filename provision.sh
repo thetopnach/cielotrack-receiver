@@ -83,6 +83,11 @@ fi
 # systemd creates this from StateDirectory= too, but doing it here means the migration
 # below has somewhere to put things before the service has ever run.
 install -d -o "$CIELOTRACK_USER" -g "$CIELOTRACK_USER" -m 0750 "$STATE_DIR"
+# Everything inside belongs to the service too. Anything run as root that opens the queue
+# (an older migrate_state.py, a sqlite3 shell) leaves outbox.db-shm / -wal owned by root,
+# and the receiver then cannot queue a single detection while every radio reads healthy.
+# Re-asserted on every run, so provisioning again repairs it.
+chown -R "$CIELOTRACK_USER":"$CIELOTRACK_USER" "$STATE_DIR"
 echo "  state directory: $STATE_DIR"
 
 # 0b. An install that predates the service user keeps its queue and its identity beside

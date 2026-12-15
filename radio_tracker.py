@@ -640,9 +640,13 @@ def enqueue_detection(icao_hex, protocol, telemetry, detected_at, identity_sourc
                      (json.dumps(payload), detected_at))
         conn.commit()
         conn.close()
+        with contact_lock:
+            queue_health["failing_since"] = None
     except Exception as e:
         with contact_lock:
             pipeline_counters["enqueue_failures"] += 1
+            if queue_health["failing_since"] is None:
+                queue_health["failing_since"] = detected_at
         print(f"⚠️ Could not queue detection for upload ({type(e).__name__}: {e}) — "
               f"it is still in the local CSV")
 
@@ -754,6 +758,39 @@ def sync_outbox(creds):
     finally:
         conn.close()
 
+def outbox_unwritable():
+    """Why this process cannot write its upload queue, or None if it can.
+
+    Asked every heartbeat rather than waiting for a detection to fail, because a receiver
+    over a quiet sky may not try to queue anything for days, and the fault is fixed by
+    the hour the operator hears about it, not the hour a drone happens to fly over. The
+    files are checked first, because the usual cause is SQLite's side files left owned by
+    root and the message should name the file; then a write lock is taken and released,
+    which is what an insert needs and what a read-only file refuses. A lock that is merely
+    busy is not a fault: the sync thread holds it every few seconds."""
+    directory = os.path.dirname(OUTBOX_DB) or "."
+    if not os.access(directory, os.W_OK | os.X_OK):
+        return f"cannot write to {directory}"
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        path = OUTBOX_DB + suffix
+        if os.path.exists(path) and not os.access(path, os.W_OK):
+            return f"{os.path.basename(path)} is not writable by this user"
+    try:
+        conn = sqlite3.connect(OUTBOX_DB, timeout=SQLITE_BUSY_TIMEOUT)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.rollback()
+        finally:
+            conn.close()
+    except sqlite3.OperationalError as e:
+        if "locked" in str(e) or "busy" in str(e):
+            return None
+        return f"{type(e).__name__}: {e}"
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+    return None
+
+
 def collect_radio_status():
     """Measured radio state for the heartbeat.
 
@@ -808,6 +845,9 @@ def collect_radio_status():
         elif wifi["mode"] != "monitor":
             problems.append("wifi_not_monitor")
 
+    # Before anything else opens the queue: closing a connection lets SQLite tidy away a
+    # stray side file it can delete, which would hide the very fault this looks for.
+    queue_error = outbox_unwritable()
     try:
         conn = sqlite3.connect(OUTBOX_DB, timeout=SQLITE_BUSY_TIMEOUT)
         pending = conn.execute("SELECT COUNT(*) FROM outbox WHERE sent_at IS NULL").fetchone()[0]
@@ -822,13 +862,24 @@ def collect_radio_status():
     # *because* nothing could be enqueued — three green signals for a receiver uploading
     # nothing. A counter that only moves when a write actually fails has no such blind
     # spot, and cannot be confused with a quiet sky.
+    #
+    # The queue fault is held, not blinked. It used to be raised only in the heartbeat
+    # right after a new failure, so a receiver that could not queue anything for two
+    # months (2026-10-13 to 12-14) raised it for one minute each time a drone flew over and
+    # read healthy the rest of the time. It now stays up from the first failed insert until
+    # an insert succeeds; a single lock contention still clears on the very next
+    # detection, so it cannot latch on a fault that has gone. The probe covers the quiet
+    # sky, where nothing is tried and nothing fails.
     with contact_lock:
         failures = {name: pipeline_counters[name] for name in reported_failures}
-    for name, code in (("enqueue_failures", "detections_not_queued"),
-                       ("status_write_failures", "status_file_unwritable")):
-        if failures[name] > reported_failures[name]:
-            problems.append(code)
-        reported_failures[name] = failures[name]
+        failing_since = queue_health["failing_since"]
+    if failing_since is not None or failures["enqueue_failures"] > reported_failures["enqueue_failures"]:
+        problems.append("detections_not_queued")
+    if queue_error:
+        problems.append("outbox_unwritable")
+    if failures["status_write_failures"] > reported_failures["status_write_failures"]:
+        problems.append("status_file_unwritable")
+    reported_failures.update(failures)
 
     return {
         "started_at": radio_state["started_at"],
@@ -839,6 +890,8 @@ def collect_radio_status():
         "last_detection_at": dict(radio_state["last_detection_at"]),
         "outbox_pending": pending,
         "enqueue_failures": failures["enqueue_failures"],
+        "queue_failing_since": failing_since,
+        "queue_error": queue_error,
         "status_write_failures": failures["status_write_failures"],
         "position": configured_position(),
         "problems": problems,
@@ -1112,6 +1165,11 @@ pipeline_counters = {
 # contention would latch a fault until the process restarted, and an operator who
 # learns to ignore a stuck warning is worse off than one with no warning at all.
 reported_failures = {"enqueue_failures": 0, "status_write_failures": 0}
+
+# Whether the upload queue is failing right now: the time of the first insert that failed
+# since the last one that succeeded, or None. Held until an insert succeeds, see
+# collect_radio_status.
+queue_health = {"failing_since": None}
 
 
 def count_frame(protocol):

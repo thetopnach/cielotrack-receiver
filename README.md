@@ -131,7 +131,14 @@ and those are not for every account on the machine.
 
 `radios.problems` is empty when both radios are configured as intended, and names any
 fault the receiver can see in itself — including `detections_not_queued`, which means
-aircraft are being heard but cannot be written to the upload queue.
+aircraft are being heard but cannot be written to the upload queue. It stays raised from
+the first failed write until one succeeds, with `queue_failing_since` saying when it
+started. `outbox_unwritable` is the same fault found before any aircraft has had to fail:
+every heartbeat checks that this process can write its queue, and `queue_error` names
+what it cannot write — usually `outbox.db-shm` or `outbox.db-wal` left owned by root
+after something ran against the queue as root. Running
+`sudo ./migrate_state.py --apply` again hands everything in the state directory back to
+the service user, as does `sudo ./provision.sh`.
 
 `pipeline.contacts_recorded` counts detections this process has recorded, and
 `pipeline.enqueue_failures` counts those it could not queue. Both are cumulative since
