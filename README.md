@@ -312,8 +312,10 @@ port raised our noise floor to −74 dBm and we caught *nothing* for 46 hours, w
 drones flew overhead at −90 dBm. Moving it to USB 2.0 restored reception immediately.
 Use USB 2.0 ports, or a USB 2.0 extension cable, for both radios.
 
-**Bluetooth 4 dongles miss most drones.** Remote ID uses extended advertising, which
-Bluetooth 4 cannot see. The tracker logs which mode it got:
+**Bluetooth 4 dongles miss Bluetooth drones.** Remote ID uses extended advertising, which
+Bluetooth 4 cannot see. Which drones that costs you depends on the area: around Dallas,
+Amazon's delivery drones broadcast only over Bluetooth, while Wing, DJI and most others
+use Wi-Fi, which the Wi-Fi adapter covers. The tracker logs which mode it got:
 
 ```
 📡 BLE: extended scanning active (1M + Coded PHY / Long Range)

@@ -170,8 +170,9 @@ if [[ ${#adapters[@]} -eq 0 ]]; then
 elif [[ ${#usb_adapters[@]} -eq 0 ]]; then
     echo "  ! Only this board's own radio (${adapters[*]}) — no USB adapter."
     echo "    Bluetooth 5 extended advertising is often unsupported there, and without"
-    echo "    it a receiver misses most drones. A BT5 dongle is on the parts list for"
-    echo "    this reason."
+    echo "    it a receiver misses drones that broadcast over Bluetooth (in our area,"
+    echo "    Amazon's delivery drones; Wing and DJI use Wi-Fi). A BT5 dongle is on the"
+    echo "    parts list for this reason."
 elif [[ ${#adapters[@]} -gt 1 ]]; then
     echo "  Bluetooth: using ${usb_adapters[0]} (USB) of ${#adapters[@]} adapters present"
     echo "    The others are this board's own radio. The receiver prefers USB, but the"
