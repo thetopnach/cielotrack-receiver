@@ -84,8 +84,16 @@ fi
 CURRENT_COMMIT="$(git rev-parse HEAD)"
 CURRENT_DESC="$(git describe --tags --always 2>/dev/null || echo "$CURRENT_COMMIT")"
 
+# Move this receiver's fetches onto its own device key, once it has one. Never fatal:
+# if anything about it is not ready, the existing remote is left exactly as it was.
+if [[ $CHECK_ONLY -eq 0 && -x "$INSTALL_DIR/adopt_device_key.sh" ]]; then
+    "$INSTALL_DIR/adopt_device_key.sh" "$INSTALL_DIR" \
+        "${CIELOTRACK_CREDENTIALS_FILE:-${STATE_DIR}/device_credentials.json}" \
+        "${CIELOTRACK_LIBEXEC_DIR:-/usr/local/libexec/cielotrack}" || true
+fi
+
 log "fetching releases"
-git fetch --quiet --tags --force origin || fail "could not reach the release repository"
+GIT_TERMINAL_PROMPT=0 git fetch --quiet --tags --force origin || fail "could not reach the release repository"
 
 # --- which releases this receiver accepts -------------------------------------------
 # Two channels. stable takes only final releases. canary also takes prereleases, so
