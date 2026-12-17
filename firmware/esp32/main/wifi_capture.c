@@ -117,6 +117,7 @@ static void on_frame(void *buffer, wifi_promiscuous_pkt_type_t type) {
 
     uplink_contact_t contact = { .lat = NAN, .lon = NAN, .altitude_m = NAN,
                           .height_m = NAN, .speed_mps = NAN,
+                          .vertical_speed_mps = NAN, .heading_deg = NAN,
                           .rssi_dbm = packet->rx_ctrl.rssi, .message_count = count,
                           .decoded_us = esp_timer_get_time() };
     snprintf(contact.mac, sizeof contact.mac, "%02X:%02X:%02X:%02X:%02X:%02X",
@@ -157,6 +158,11 @@ static void on_frame(void *buffer, wifi_promiscuous_pkt_type_t type) {
                              loc.height_ref == ODID_HEIGHT_GROUND ? "ground" : "takeoff");
                 }
                 contact.speed_mps = loc.speed_mps;
+                /* Climb rate and track direction ride into the position too, so a Wi-Fi
+                 * master's own track carries them as the feed's does (heading draws the
+                 * direction chevrons). A pack decodes them with the fix, never alone. */
+                contact.vertical_speed_mps = loc.vspeed_mps;
+                contact.heading_deg = loc.direction_deg;
                 anything = true;
             }
             break;

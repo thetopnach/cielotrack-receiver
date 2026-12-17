@@ -87,10 +87,12 @@ static const char *TAG = "cielotrack";
  * that — a deeper queue only buys time if the drain keeps up.
  *
  * 24 rather than 32, and the reason is measured rather than assumed. The comment above
- * once said a contact is "roughly 200 bytes"; the real ones are 272, sampled from forty
- * of this board's own rows. At 32 a full batch needs 8736 bytes against an 8192 buffer,
- * so it would pack short and waste the loop. Raising UPLINK_BATCH_BODY_BYTES would cost
- * twice what it looks like, because peer_batch is declared with the same constant.
+ * once said a contact is "roughly 200 bytes"; the real ones were 272, sampled from forty
+ * of this board's own rows — and are now roughly 470, since each carries its own position
+ * as a one-point track. UPLINK_BATCH_BODY_BYTES was raised to 16 kB to still hold a full
+ * 24-contact batch; a body that packs short drops the overflow, so the two are sized
+ * together on purpose. 24 stays the drain rate 32 was dropped in favour of, independently
+ * of the byte budget.
  */
 #define REPORT_BATCH_MAX 24
 
@@ -202,11 +204,14 @@ static void reporting_task(void *arg) {
 static void enqueue_report(const char *mac, const char *uas_id, const char *ua_type,
                            double lat, double lon, double altitude_m,
                            const char *altitude_ref, double height_m,
-                           const char *height_ref, double speed_mps, int rssi,
+                           const char *height_ref, double speed_mps,
+                           double vertical_speed_mps, double heading_deg, int rssi,
                            bool inferred) {
     if (reports == NULL) return;
     uplink_contact_t item = { .lat = lat, .lon = lon, .altitude_m = altitude_m,
                               .height_m = height_m, .speed_mps = speed_mps,
+                              .vertical_speed_mps = vertical_speed_mps,
+                              .heading_deg = heading_deg,
                               .rssi_dbm = rssi, .inferred = inferred,
                               /* Here, not at upload: this is the moment it was heard,
                                * and the queue between the two can be seconds deep. */
@@ -284,8 +289,8 @@ static void report_detection(const uint8_t *addr, int rssi, const uint8_t *messa
              * Lift" for the same aircraft is the fleet disagreeing with itself. */
             snprintf(type, sizeof type, "%s", odid_ua_type_label(id.ua_type));
             identity_remember(mac, id.uas_id, type, (uint32_t)time(NULL));
-            enqueue_report(mac, id.uas_id, type, NAN, NAN, NAN, "", NAN, "", NAN, rssi,
-                           false);
+            enqueue_report(mac, id.uas_id, type, NAN, NAN, NAN, "", NAN, "", NAN, NAN, NAN,
+                           rssi, false);
         }
         break;
     }
@@ -329,7 +334,7 @@ static void report_detection(const uint8_t *addr, int rssi, const uint8_t *messa
                        inferred ? recalled_type : NULL, loc.lat, loc.lon,
                        loc.has_altitude ? loc.altitude_m : NAN, alt_ref,
                        loc.has_height ? loc.height_m : NAN, hgt_ref,
-                       loc.speed_mps, rssi, inferred);
+                       loc.speed_mps, loc.vspeed_mps, loc.direction_deg, rssi, inferred);
         break;
     }
     case 0x4: {

@@ -76,6 +76,78 @@ int main(void) {
           strstr(json, "\"uas_id\":\"1786501045\"") != NULL, json);
     check("no field is ever emitted as null", strstr(json, ":null") == NULL, json);
 
+    /* --- positions: the per-frame fix the receiver attaches so our flights carry a path
+     * like the feed's, in the server's track-point shape. One point per detection; the
+     * server stitches consecutive frames of one aircraft into a flight. --- */
+    printf("\npositions\n");
+
+    /* A positioned Location frame — the MK30 case again. The point carries this frame's
+     * fix, stamped with the detection's own time, with the reference riding along. */
+    uplink_contact_t pos = { .lat = 32.9953, .lon = -96.6769, .altitude_m = 210.0,
+                             .height_m = 90.0, .speed_mps = 12.0,
+                             .vertical_speed_mps = -1.5, .heading_deg = 270.0,
+                             .rssi_dbm = -78 };
+    snprintf(pos.altitude_ref, sizeof pos.altitude_ref, "absolute");
+    snprintf(pos.height_ref, sizeof pos.height_ref, "takeoff");
+    int used = snprintf(json, sizeof json, "{\"detected_at\":\"2026-12-04T00:00:00.100Z\"");
+    used = contact_append_fields(json, sizeof json, used, &pos);
+    used = contact_append_positions(json, sizeof json, used,
+                                    "2026-12-04T00:00:00.100Z", "BLE", &pos);
+    snprintf(json + used, sizeof json > (size_t)used ? sizeof json - used : 0, "}");
+    check("a positioned contact carries a positions array",
+          strstr(json, "\"positions\":[{") != NULL, json);
+    check("the point is stamped with the detection's time",
+          strstr(json, "\"observed_at\":\"2026-12-04T00:00:00.100Z\"") != NULL, json);
+    check("the point carries its coordinate",
+          strstr(json, "\"lat\":32.9953000") != NULL
+          && strstr(json, "\"lon\":-96.6769000") != NULL, json);
+    check("the point carries altitude and the broadcast height",
+          strstr(json, "\"altitude_m\":210.0000000") != NULL
+          && strstr(json, "\"height_m\":90.0000000") != NULL, json);
+    check("the height reference rides into the point",
+          strstr(json, "\"positions\":[{") != NULL
+          && strstr(strstr(json, "\"positions\""), "\"height_ref\":\"takeoff\"") != NULL, json);
+    check("the point carries climb rate and heading for the chevrons",
+          strstr(json, "\"vertical_speed_mps\":-1.5000000") != NULL
+          && strstr(json, "\"heading_deg\":270.0000000") != NULL, json);
+    check("the point carries rssi as an integer and its transport",
+          strstr(json, "\"rssi_dbm\":-78") != NULL
+          && strstr(json, "\"message_type\":\"BLE\"") != NULL, json);
+    check("still no field emitted as null", strstr(json, ":null") == NULL, json);
+
+    /* A fix with no climb/heading decoded omits them rather than sending a zero that
+     * would read as "straight and level, due north". */
+    uplink_contact_t spare = { .lat = 32.99, .lon = -96.67, .altitude_m = NAN,
+                               .height_m = NAN, .speed_mps = NAN,
+                               .vertical_speed_mps = NAN, .heading_deg = NAN,
+                               .rssi_dbm = -90 };
+    used = contact_append_positions(json, sizeof json,
+                                    snprintf(json, sizeof json, "x"),
+                                    "t", "Wi-Fi", &spare);
+    json[used] = '\0';
+    check("an undecoded climb rate is omitted, not sent as zero",
+          strstr(json, "vertical_speed_mps") == NULL, json);
+    check("an undecoded heading is omitted, not sent as zero",
+          strstr(json, "heading_deg") == NULL, json);
+
+    /* A Basic ID frame has no coordinate, so it contributes no point — the detection is
+     * still uploaded, it just adds nothing to the route. */
+    uplink_contact_t nofix = { .lat = NAN, .lon = NAN, .altitude_m = NAN, .height_m = NAN,
+                               .speed_mps = NAN, .vertical_speed_mps = NAN,
+                               .heading_deg = NAN, .rssi_dbm = -80 };
+    used = contact_append_positions(json, sizeof json,
+                                    snprintf(json, sizeof json, "x"), "t", "BLE", &nofix);
+    json[used] = '\0';
+    check("a positionless contact attaches no positions array",
+          strstr(json, "positions") == NULL, json);
+
+    /* No coordinate means no point even if a time was somehow passed, and an empty stamp
+     * means no point even with a coordinate — a point needs both to be plotted and keyed. */
+    used = contact_append_positions(json, sizeof json,
+                                    snprintf(json, sizeof json, "x"), "", "BLE", &pos);
+    json[used] = '\0';
+    check("a point with no stamp is not emitted", strstr(json, "positions") == NULL, json);
+
     printf("\n%d/%d passed\n", passed, passed + failed);
     return failed ? 1 : 0;
 }
