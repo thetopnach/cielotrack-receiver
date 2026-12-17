@@ -185,6 +185,15 @@ puts the previous release **and the previous service unit** back and restarts. T
 matters: it lives in `/etc`, so a plain `git pull` never updates it, and fixes to the
 sandboxing or capabilities would otherwise silently never reach anyone already running.
 
+A receiver installed with the one-line installer fetches its updates through the
+CieloTrack server. It starts with your account's install token in its git remote, and
+once the receiver is claimed the updater moves it onto the receiver's own device key,
+the same key it uploads with, supplied at fetch time by
+`/usr/local/libexec/cielotrack/git-credential-cielotrack`. The token is then removed from
+the remote, so rotating it on the Receivers page no longer cuts a receiver off from its
+updates. The switch happens only after a fetch with the device key has worked; until
+then nothing changes. A receiver cloned straight from GitHub is left as it is.
+
 A release that failed here is written to `/etc/cielotrack/rejected` and not tried again,
 so a receiver settles on the last version that worked rather than reinstalling a broken
 one every night. A *newer* release is still installed normally — a fix is never blocked

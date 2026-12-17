@@ -223,6 +223,9 @@ jobs:
           set -o pipefail
           bash tests/test_update.sh 2>&1 | tee /tmp/updater.log
 
+      - name: Updates move onto the receiver's own device key, only once that works
+        run: python3 tests/test_device_key_fetch.py
+
       - name: Publish the output
         if: always()
         run: |
@@ -243,7 +246,7 @@ jobs:
       - name: Check the scripts that run as root
         run: |
           set -e
-          for script in update.sh provision.sh bluetooth-unblock.sh tests/test_update.sh tests/test_bluetooth_unblock.sh; do
+          for script in update.sh adopt_device_key.sh provision.sh bluetooth-unblock.sh tests/test_update.sh tests/test_bluetooth_unblock.sh; do
             echo "== $script"
             bash -n "$script"
             # Warnings only. These scripts run as root on other people's machines, so
